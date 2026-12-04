@@ -7,23 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.1](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.4.0...rust-cktap-v0.4.1) - 2026-12-04
+## [0.4.1](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.4.0...rust-cktap-v0.4.1)
 
-### Other
+### Fixed
 
-- fix clippy warning and Justfile setting
-- Pin the signed PSBT to the one sent to the card
-- Test TAPSIGNER sign_psbt against the emulator
-- Sign TAPSIGNER PSBTs with the unhardened subpath
+- Fix TAPSIGNER `TapSignerShared::sign_psbt` always failing with `SignPsbtError::InvalidPath`; the card is now sent the unhardened change and address index subpath instead of the hardened purpose, coin type and account levels ([#82](https://github.com/bitcoindevkit/rust-cktap/pull/82))
 
-## [0.4.0](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.3.0...rust-cktap-v0.4.0) - 2026-09-30
+## [0.4.0](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.3.0...rust-cktap-v0.4.0)
 
 ### Added
 
 - [**breaking**] harden CVC authentication and preserve APDU errors, #74
 - expose sign_digest for arbitrary 32-byte digest signing, #71
 
-## [0.3.0](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.2.2...rust-cktap-v0.3.0) - 2026-09-11
+## [0.3.0](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.2.2...rust-cktap-v0.3.0)
 
 ### Fixed
 
