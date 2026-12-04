@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.4.0...rust-cktap-v0.4.1) - 2026-12-04
+
+### Other
+
+- fix clippy warning and Justfile setting
+- Pin the signed PSBT to the one sent to the card
+- Test TAPSIGNER sign_psbt against the emulator
+- Sign TAPSIGNER PSBTs with the unhardened subpath
+
 ## [0.4.0](https://github.com/bitcoindevkit/rust-cktap/compare/rust-cktap-v0.3.0...rust-cktap-v0.4.0) - 2026-09-30
 
 ### Added
