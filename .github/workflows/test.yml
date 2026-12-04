@@ -83,7 +83,11 @@ jobs:
           python3 -m venv emulator_env
           source emulator_env/bin/activate
           pip install -U pip wheel
-          pip install -r coinkite/coinkite-tap-proto/emulator/requirements.txt
+          # The emulator pins pyscard==2.0.2, which fails to build with SWIG >= 4.4
+          # (removed the $function substitution). pyscard 2.3.1+ uses $action instead.
+          # Drop this override once coinkite-tap-proto bumps its pin.
+          sed 's/^pyscard==.*/pyscard==2.3.2/' coinkite/coinkite-tap-proto/emulator/requirements.txt > emulator_env/requirements.txt
+          pip install -r emulator_env/requirements.txt
           cargo test -p rust-cktap --features emulator
 
   rust_fmt:

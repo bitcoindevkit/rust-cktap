@@ -18,10 +18,14 @@ clippy: fmt
 build: fmt
     cargo build --all-features --all-targets
 
+# The emulator pins pyscard==2.0.2, which fails to build with SWIG >= 4.4; override it
+# with pyscard 2.3.2 until coinkite-tap-proto bumps its pin.
+
 # setup the cktap emulator venv
 setup:
     (test -d emulator_env || python3 -m venv emulator_env) && \
-    source emulator_env/bin/activate; pip install -r {{emulator_dir}}/requirements.txt > /dev/null 2>&1
+    sed 's/^pyscard==.*/pyscard==2.3.2/' {{emulator_dir}}/requirements.txt > emulator_env/requirements.txt && \
+    source emulator_env/bin/activate; pip install -r emulator_env/requirements.txt > /dev/null 2>&1
 
 # get cktap emulator options help
 help:
