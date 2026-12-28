@@ -3,13 +3,14 @@
 
 use crate::check_cert;
 use crate::error::{
-    CertsError, CkTapError, CvcError, DeriveError, DumpError, ReadError, SignPsbtError, UnsealError,
+    CertsError, CkTapError, CvcError, DeriveError, DumpError, KeyError, ReadError, SignPsbtError,
+    UnsealError,
 };
 use crate::parse_optional_cvc;
 use futures::lock::Mutex;
 use rust_cktap::descriptor::Wpkh;
 use rust_cktap::shared::{Authentication, Nfc, Read, Wait};
-use rust_cktap::{Cvc, Psbt, rand_chaincode};
+use rust_cktap::{CompressedPublicKey, Cvc, Psbt, PublicKey, rand_chaincode};
 use std::str::FromStr;
 
 #[derive(uniffi::Object)]
@@ -33,6 +34,48 @@ pub struct SlotDetails {
     privkey: Option<String>,
     pubkey: String,
     pubkey_descriptor: String,
+}
+
+fn wpkh_descriptor(pubkey: PublicKey) -> Result<String, KeyError> {
+    let _compressed = CompressedPublicKey::try_from(pubkey)
+        .map_err(|e| KeyError::KeyFromSlice { msg: e.to_string() })?;
+    Wpkh::new(pubkey)
+        .map(|descriptor| descriptor.to_string())
+        .map_err(|e| KeyError::KeyFromSlice { msg: e.to_string() })
+}
+
+#[cfg(test)]
+mod wpkh_descriptor_tests {
+    use super::*;
+
+    const VALID_PUBKEY: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+        0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+        0x5b, 0x16, 0xf8, 0x17, 0x98,
+    ];
+
+    #[test]
+    fn wpkh_descriptor_accepts_compressed() {
+        let pubkey = PublicKey::from_slice(&VALID_PUBKEY).expect("valid compressed pubkey");
+        let descriptor = wpkh_descriptor(pubkey).expect("compressed pubkey must be accepted");
+        assert!(descriptor.starts_with("wpkh(0279be667ef9dcbbac"));
+    }
+
+    #[test]
+    fn wpkh_descriptor_rejects_uncompressed() {
+        let mut uncompressed = vec![0x04];
+        uncompressed.extend_from_slice(&VALID_PUBKEY[1..]);
+        uncompressed.extend_from_slice(&[
+            0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11,
+            0x08, 0xa8, 0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f,
+            0xfb, 0x10, 0xd4, 0xb8,
+        ]);
+        let pubkey = PublicKey::from_slice(&uncompressed).expect("valid uncompressed pubkey");
+        assert!(matches!(
+            wpkh_descriptor(pubkey),
+            Err(KeyError::KeyFromSlice { .. })
+        ));
+    }
 }
 
 #[uniffi::export]
@@ -64,7 +107,7 @@ impl SatsCard {
     pub async fn read(&self) -> Result<String, ReadError> {
         let mut card = self.0.lock().await;
         let pubkey = card.read(None).await?;
-        let pubkey_desc = format!("{}", Wpkh::new(pubkey).unwrap());
+        let pubkey_desc = wpkh_descriptor(pubkey)?;
         Ok(pubkey_desc)
     }
 
@@ -108,7 +151,7 @@ impl SatsCard {
         Ok(SlotDetails {
             privkey: Some(privkey.to_string()),
             pubkey: pubkey.to_string(),
-            pubkey_descriptor: format!("{}", Wpkh::new(pubkey).unwrap()),
+            pubkey_descriptor: wpkh_descriptor(pubkey)?,
         })
     }
 
@@ -121,7 +164,7 @@ impl SatsCard {
         Ok(SlotDetails {
             privkey: privkey.map(|sk| sk.to_string()),
             pubkey: pubkey.to_string(),
-            pubkey_descriptor: format!("{}", Wpkh::new(pubkey).unwrap()),
+            pubkey_descriptor: wpkh_descriptor(pubkey)?,
         })
     }
 

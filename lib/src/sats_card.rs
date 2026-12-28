@@ -113,7 +113,7 @@ impl SatsCard {
         // Update card fields that changed by re-getting status
         let status_cmd = AppletSelect::default();
         let status_response: StatusResponse = transmit(self.transport(), &status_cmd).await?;
-        self.slots = status_response.slots.unwrap();
+        self.slots = required_slots(status_response.slots)?;
         self.addr = status_response.addr;
         self.card_nonce = status_response.card_nonce;
 
@@ -179,12 +179,10 @@ impl SatsCard {
 
         // P2WPKH (Native SegWit address starting with 'bc1')
         let p2wpkh_address = Address::p2wpkh(&bitcoin_pubkey, Network::Bitcoin).to_string();
-        let self_addr = self.addr.clone().unwrap();
+        let addr_matches = check_addr_matches(&p2wpkh_address, self.addr.as_deref())?;
 
         // if derived address and card address don't match then chaincode in response was not used
-        if !(p2wpkh_address[..12] == self_addr[..12]
-            && p2wpkh_address[p2wpkh_address.len().saturating_sub(12)..]
-                == self_addr[self_addr.len().saturating_sub(12)..])
+        if !addr_matches
         {
             return Err(DeriveError::InvalidChainCode(
                 "Unable to derive card address".to_string(),
@@ -210,7 +208,7 @@ impl SatsCard {
         // Update card fields that changed by re-getting status
         let status_cmd = AppletSelect::default();
         let status_response: StatusResponse = transmit(self.transport(), &status_cmd).await?;
-        self.slots = status_response.slots.unwrap();
+        self.slots = required_slots(status_response.slots)?;
         self.addr = status_response.addr;
         self.set_card_nonce(status_response.card_nonce);
 
@@ -225,7 +223,7 @@ impl SatsCard {
             .map(|(session_key_byte, privkey_byte)| session_key_byte ^ privkey_byte)
             .collect();
         let privkey = PrivateKey::from_slice(&privkey, Network::Bitcoin)?;
-        let pubkey = PublicKey::from_slice(&unseal_response.pubkey)?;
+        let pubkey = compressed_pubkey(&unseal_response.pubkey)?;
         Ok((privkey, pubkey))
     }
 
@@ -272,7 +270,7 @@ impl SatsCard {
             Some(bytes) => bytes,
             None => return Err(DumpError::SlotSealed(slot)),
         };
-        let pubkey = PublicKey::from_slice(&pubkey_bytes)?;
+        let pubkey = compressed_pubkey(&pubkey_bytes)?;
 
         // TODO use chaincode and master public key to verify pubkey or return error
 
@@ -460,6 +458,109 @@ impl core::fmt::Debug for SatsCard {
             .field("card_nonce", &self.card_nonce.to_lower_hex_string())
             .field("auth_delay", &self.auth_delay)
             .finish()
+    }
+}
+
+fn required_slots(slots: Option<(u8, u8)>) -> Result<(u8, u8), CkTapError> {
+    slots.ok_or_else(|| CkTapError::CborValue("Missing slots".to_string()))
+}
+
+fn addr_matches(derived: &str, card_addr: &str) -> bool {
+    match card_addr.split_once("___") {
+        Some((prefix, suffix)) => derived.starts_with(prefix) && derived.ends_with(suffix),
+        None => derived == card_addr,
+    }
+}
+
+fn check_addr_matches(derived: &str, card_addr: Option<&str>) -> Result<bool, DeriveError> {
+    let card_addr = card_addr.ok_or_else(|| {
+        DeriveError::from(CkTapError::CborValue("Missing addr".to_string()))
+    })?;
+    Ok(addr_matches(derived, card_addr))
+}
+
+fn compressed_pubkey(bytes: &[u8]) -> Result<PublicKey, CkTapError> {
+    if bytes.len() != 33 {
+        return Err(CkTapError::CborValue(format!(
+            "Invalid pubkey length: {}",
+            bytes.len()
+        )));
+    }
+    // `PublicKey::from_slice` also accepts 65-byte uncompressed keys, so the
+    // explicit length check above is what rejects those.
+    let compressed = CompressedPublicKey(
+        secp256k1::PublicKey::from_slice(bytes)
+            .map_err(|e| CkTapError::CborValue(e.to_string()))?,
+    );
+    Ok(PublicKey {
+        compressed: true,
+        inner: compressed.0,
+    })
+}
+
+#[cfg(test)]
+mod malformed_response_tests {
+    use super::*;
+
+    const VALID_PUBKEY: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+        0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+        0x5b, 0x16, 0xf8, 0x17, 0x98,
+    ];
+
+    fn uncompressed_pubkey() -> Vec<u8> {
+        let mut bytes = vec![0x04];
+        bytes.extend_from_slice(&VALID_PUBKEY[1..]);
+        bytes.extend_from_slice(&[
+            0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11,
+            0x08, 0xa8, 0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f,
+            0xfb, 0x10, 0xd4, 0xb8,
+        ]);
+        bytes
+    }
+
+    #[test]
+    fn addr_matches_cases() {
+        let derived = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
+        assert!(addr_matches(derived, "bc1qxy2kgdy___83kkfjhx0wlh"));
+        assert!(!addr_matches(derived, "bc1qaaaaaaaa___83kkfjhx0wlh"));
+        assert!(!addr_matches(derived, "bc1qxy2kgdy___aaaaaaaaaaaa"));
+        assert!(addr_matches(derived, derived));
+        assert!(!addr_matches(derived, "bc1q"));
+        assert!(!addr_matches(derived, "é___é"));
+        assert!(addr_matches(derived, "___0wlh"));
+        assert!(addr_matches(derived, "bc1q___"));
+    }
+
+    #[test]
+    fn new_slot_missing_slots_errors() {
+        let err = required_slots(None).unwrap_err();
+        assert!(format!("{err:?}").contains("Missing slots"));
+        assert_eq!(required_slots(Some((1, 10))).unwrap(), (1, 10));
+    }
+
+    #[test]
+    fn unseal_missing_slots_errors() {
+        let err = UnsealError::from(required_slots(None).unwrap_err());
+        assert!(format!("{err:?}").contains("Missing slots"));
+    }
+
+    #[test]
+    fn derive_missing_addr_errors() {
+        let err = check_addr_matches("bc1qexample", None).unwrap_err();
+        assert!(format!("{err:?}").contains("Missing addr"));
+    }
+
+    #[test]
+    fn unseal_rejects_uncompressed_pubkey() {
+        assert!(compressed_pubkey(&uncompressed_pubkey()).is_err());
+        assert!(compressed_pubkey(&VALID_PUBKEY).is_ok());
+    }
+
+    #[test]
+    fn dump_rejects_uncompressed_pubkey() {
+        assert!(compressed_pubkey(&uncompressed_pubkey()).is_err());
+        assert!(compressed_pubkey(&VALID_PUBKEY[..32]).is_err());
     }
 }
 

@@ -9,7 +9,7 @@ use crate::CkTapError;
 use crate::error::{ErrorResponse, ReadError};
 use bitcoin::bip32::ChainCode;
 use bitcoin::secp256k1::{self, ecdh::SharedSecret, ecdsa::Signature};
-use bitcoin::{Network, PrivateKey, PublicKey};
+use bitcoin::{CompressedPublicKey, Network, PrivateKey, PublicKey};
 use bitcoin_hashes::hex::DisplayHex;
 use ciborium::de::from_reader;
 use ciborium::ser::into_writer;
@@ -214,16 +214,41 @@ impl ReadResponse {
 
     pub fn pubkey(&self, session_key: Option<SharedSecret>) -> Result<PublicKey, ReadError> {
         if let Some(sk) = session_key {
-            let pubkey_bytes = unzip(&self.pubkey, sk);
-            return PublicKey::from_slice(pubkey_bytes.as_slice()).map_err(ReadError::from);
+            let pubkey_bytes = unzip(&self.pubkey, sk)?;
+            return compressed_public_key(&pubkey_bytes);
         };
 
         let pubkey_bytes = self.pubkey.as_slice();
-        PublicKey::from_slice(pubkey_bytes).map_err(ReadError::from)
+        compressed_public_key(pubkey_bytes)
     }
 }
 
-fn unzip(encoded: &[u8], session_key: SharedSecret) -> Vec<u8> {
+fn compressed_public_key(bytes: &[u8]) -> Result<PublicKey, ReadError> {
+    if bytes.len() != 33 {
+        return Err(CkTapError::CborValue(format!(
+            "Invalid pubkey length: {}",
+            bytes.len()
+        ))
+        .into());
+    }
+    // `PublicKey::from_slice` also accepts 65-byte uncompressed keys, so the
+    // explicit length check above is what rejects those.
+    let compressed =
+        CompressedPublicKey(secp256k1::PublicKey::from_slice(bytes).map_err(ReadError::from)?);
+    Ok(PublicKey {
+        compressed: true,
+        inner: compressed.0,
+    })
+}
+
+fn unzip(encoded: &[u8], session_key: SharedSecret) -> Result<Vec<u8>, ReadError> {
+    if encoded.len() != 33 {
+        return Err(CkTapError::CborValue(format!(
+            "Invalid pubkey length: {}",
+            encoded.len()
+        ))
+        .into());
+    }
     let zipped_bytes = encoded.to_owned().split_off(1);
     let unzipped_bytes = zipped_bytes
         .iter()
@@ -232,7 +257,7 @@ fn unzip(encoded: &[u8], session_key: SharedSecret) -> Vec<u8> {
 
     let mut pubkey = encoded.to_owned();
     pubkey.splice(1..33, unzipped_bytes);
-    pubkey
+    Ok(pubkey)
 }
 
 impl fmt::Display for ReadResponse {
@@ -904,6 +929,78 @@ mod tests {
             .expect_err("error response must fail to deserialize as status");
 
         assert_eq!(error, CkTapError::Card(CardError::BadArguments));
+    }
+
+    const VALID_PUBKEY: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce,
+        0x87, 0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81,
+        0x5b, 0x16, 0xf8, 0x17, 0x98,
+    ];
+
+    fn read_response(pubkey: Vec<u8>) -> ReadResponse {
+        ReadResponse {
+            sig: Vec::new(),
+            pubkey,
+            card_nonce: [0; 16],
+        }
+    }
+
+    fn session_key() -> SharedSecret {
+        let secret = secp256k1::SecretKey::from_slice(&[1u8; 32]).expect("valid secret key");
+        let pubkey = secp256k1::PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
+        SharedSecret::new(&pubkey, &secret)
+    }
+
+    #[test]
+    fn read_pubkey_rejects_wrong_lengths_with_session() {
+        for len in [0, 2, 32, 34] {
+            assert!(
+                read_response(vec![0x02; len])
+                    .pubkey(Some(session_key()))
+                    .is_err(),
+                "len {len} with session must error"
+            );
+            assert!(
+                read_response(vec![0x02; len]).pubkey(None).is_err(),
+                "len {len} without session must error"
+            );
+        }
+    }
+
+    #[test]
+    fn read_pubkey_rejects_uncompressed() {
+        let mut uncompressed = vec![0x04];
+        uncompressed.extend_from_slice(&VALID_PUBKEY[1..]);
+        uncompressed.extend_from_slice(&[
+            0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11,
+            0x08, 0xa8, 0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f,
+            0xfb, 0x10, 0xd4, 0xb8,
+        ]);
+        assert_eq!(uncompressed.len(), 65);
+        assert!(read_response(uncompressed.clone())
+            .pubkey(Some(session_key()))
+            .is_err());
+        assert!(read_response(uncompressed).pubkey(None).is_err());
+    }
+
+    #[test]
+    fn read_pubkey_accepts_valid_compressed() {
+        let expected = PublicKey::from_slice(&VALID_PUBKEY).expect("valid compressed pubkey");
+        assert_eq!(
+            read_response(VALID_PUBKEY.to_vec()).pubkey(None).unwrap(),
+            expected
+        );
+        let session = session_key();
+        let mut encoded = VALID_PUBKEY.to_vec();
+        for (byte, key) in encoded[1..].iter_mut().zip(session.as_ref()) {
+            *byte ^= key;
+        }
+        assert_eq!(
+            read_response(encoded)
+                .pubkey(Some(session_key()))
+                .unwrap(),
+            expected
+        );
     }
 
     #[test]

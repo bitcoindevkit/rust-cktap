@@ -3,7 +3,7 @@
 
 extern crate core;
 
-pub use bitcoin::Network;
+pub use bitcoin::{CompressedPublicKey, Network, PublicKey};
 pub use bitcoin::bip32::ChainCode;
 pub use bitcoin::key::FromSliceError;
 pub use bitcoin::psbt::{Psbt, PsbtParseError};
