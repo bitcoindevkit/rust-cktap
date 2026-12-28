@@ -223,7 +223,7 @@ impl SatsCard {
             .map(|(session_key_byte, privkey_byte)| session_key_byte ^ privkey_byte)
             .collect();
         let privkey = PrivateKey::from_slice(&privkey, Network::Bitcoin)?;
-        let pubkey = PublicKey::from_slice(&unseal_response.pubkey)?;
+        let pubkey = compressed_pubkey(&unseal_response.pubkey)?;
         Ok((privkey, pubkey))
     }
 
